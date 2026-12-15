@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bank Statement PDF to Excel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#667085;--bd:#dde1e7;--ac:#1a7f4b;--ac2:#e8f5ee;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--tx:#e8eaed;--mu:#98a2b3;--bd:#323943;--ac:#3ec27e;--ac2:#17291f;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:var(--mu);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:16px}
+#drop{border:2px dashed var(--bd);border-radius:12px;padding:36px 16px;text-align:center;cursor:pointer;color:var(--mu)}
+#drop.on,#drop:hover{border-color:var(--ac);background:var(--ac2);color:var(--tx)}
+.opts{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;font-size:14px}
+.opts label{display:flex;gap:8px;align-items:center}
+select{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:4px 6px}
+th button{background:none;color:var(--mu);padding:0 4px;font-size:12px;border:0}
+button{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer}
+button.alt{background:transparent;color:var(--ac);border:1px solid var(--ac)}
+.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden;margin:10px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--ac);transition:width .2s}
+#st{color:var(--mu);font-size:13px}
+.wrap{overflow:auto;max-height:520px;border:1px solid var(--bd);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{border-bottom:1px solid var(--bd);border-right:1px solid var(--bd);padding:4px 8px;text-align:left;vertical-align:top}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.d{white-space:nowrap}
+th{position:sticky;top:0;background:var(--ac2);font-weight:600}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.note{font-size:12px;color:var(--mu);margin-top:10px}
+.ok{color:var(--ac);font-weight:600}.bad{color:#d92d20;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Bank Statement: PDF to Excel</h1>
+<p class="sub">Works with any bank statement: text PDFs, pipe-table (|) text statements, and scanned PDFs (OCR). Columns are detected automatically and exported column-wise. Runs in your browser; files are never uploaded.</p>
+
+<div class="card">
+  <div id="drop">Drop PDF statements here or tap to choose<br><small>Multiple files and password-protected PDFs are supported</small></div>
+  <input id="file" type="file" accept="application/pdf" multiple hidden>
+</div>
+
+<div class="card opts">
+  <label>Mode <select id="mode"><option value="auto">Auto (text, else OCR)</option><option value="text">Text layer only</option><option value="ocr">Force OCR (scanned)</option></select></label>
+  <label>OCR language <select id="lang"><option value="eng">English</option><option value="hin">Hindi</option><option value="spa">Spanish</option><option value="fra">French</option><option value="deu">German</option><option value="por">Portuguese</option><option value="ita">Italian</option><option value="ara">Arabic</option></select></label>
+  <label>Date order <select id="dmy"><option value="dmy">DD/MM/YYYY</option><option value="mdy">MM/DD/YYYY</option></select></label>
+  <label>Column gap <input id="gap" type="range" min="0.2" max="2.5" step="0.1" value="0.6"></label>
+  <label><input id="nums" type="checkbox" checked> Convert amounts to numbers</label>
+  <label><input id="dates" type="checkbox" checked> Convert dates to Excel dates</label>
+  <label><input id="merge" type="checkbox" checked> Merge multi-line narrations</label>
+</div>
+
+<div class="card" id="prog" hidden>
+  <div class="bar"><i id="pb"></i></div>
+  <div id="st"></div>
+</div>
+
+<div class="card" id="out" hidden>
+  <div class="wrap"><table id="tbl"></table></div>
+  <div class="row">
+    <button id="xl">Download Excel (.xlsx)</button>
+    <button id="csv" class="alt">Download CSV</button>
+  </div>
+  <p class="note" id="info"></p>
+  <p class="note" id="chk"></p>
+</div>
+<p class="note">Tip: if columns look merged or split wrongly, adjust "Column gap" (the table updates instantly). Click a header to rename it, or ✕ to delete a column. Always check totals against the original.</p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const PDFV = '3.11.174';
+let raw = [], header = [], table = [], busy = false;
+
+const drop = $('#drop'), fin = $('#file');
+drop.onclick = () => fin.click();
+fin.onchange = () => run([...fin.files]);
+['dragover','dragenter'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('on'); }));
+['dragleave','drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('on'); }));
+drop.addEventListener('drop', ev => run([...ev.dataTransfer.files].filter(f => /\.pdf$/i.test(f.name))));
+['gap','nums','dates','merge','dmy'].forEach(id => $('#' + id).addEventListener('input', () => raw.length && build()));
+$('#xl').onclick = exportXlsx; $('#csv').onclick = exportCsv;
+
+function status(t, p) { $('#prog').hidden = false; $('#st').textContent = t; if (p != null) $('#pb').style.width = Math.round(p * 100) + '%'; }
+
+async function initWorker() {
+  if (pdfjsLib.GlobalWorkerOptions.workerSrc) return;
+  const url = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFV}/pdf.worker.min.js`;
+  try {
+    const code = await (await fetch(url)).text();
+    pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  } catch (e) { pdfjsLib.GlobalWorkerOptions.workerSrc = url; }
+}
+
+/* ---------- Extraction (text layer, OCR fallback) ---------- */
+async function run(files) {
+  if (busy || !files.length) return;
+  busy = true; raw = []; $('#out').hidden = true;
+  try {
+    await initWorker();
+    const mode = $('#mode').value, lang = $('#lang').value; let ocr = null;
+    for (let fi = 0; fi < files.length; fi++) {
+      const f = files[fi];
+      status(`Opening ${f.name}…`, 0);
+      const task = pdfjsLib.getDocument({ data: await f.arrayBuffer() });
+      task.onPassword = (cb, reason) => {
+        const p = prompt(reason === 2 ? 'Wrong password. Try again:' : `Password for ${f.name}:`);
+        p == null ? task.destroy() : cb(p);
+      };
+      const pdf = await task.promise;
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const base = (fi + p / pdf.numPages) / files.length;
+        status(`${f.name}: page ${p} of ${pdf.numPages}`, base);
+        const page = await pdf.getPage(p), vp = page.getViewport({ scale: 1 });
+        let items = [], used = 'text';
+        if (mode !== 'ocr') items = await textItems(page, vp);
+        const chars = items.reduce((a, i) => a + i.s.length, 0);
+        if (mode === 'ocr' || (mode === 'auto' && chars < 15)) {
+          if (!ocr) { status('Loading OCR engine (first time only)…', base); ocr = await Tesseract.createWorker(lang, 1); }
+          status(`${f.name}: OCR on page ${p} of ${pdf.numPages}…`, base);
+          items = await ocrItems(page, vp, ocr); used = 'OCR';
+        }
+        raw.push({ items, mode: used });
+      }
+    }
+    if (ocr) await ocr.terminate();
+    status('Done. Review the table below.', 1);
+    build();
+  } catch (e) {
+    console.error(e);
+    status('Error: ' + (e.message || e) + ' (libraries load from a CDN, so check your connection).', 0);
+  }
+  busy = false; fin.value = '';
+}
+
+async function textItems(page, vp) {
+  const tc = await page.getTextContent(), out = [];
+  for (const it of tc.items) {
+    const s = it.str.trim(); if (!s) continue;
+    const h = Math.abs(it.transform[3]) || 9;
+    out.push({ s, x0: it.transform[4], x1: it.transform[4] + (it.width || s.length * h * .5), y: vp.height - it.transform[5], h });
+  }
+  return out;
+}
+async function ocrItems(page, vp, worker) {
+  const sc = Math.min(3, 2600 / vp.width), v = page.getViewport({ scale: sc });
+  const cv = document.createElement('canvas'); cv.width = v.width; cv.height = v.height;
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport: v }).promise;
+  const { data } = await worker.recognize(cv);
+  return (data.words || []).filter(w => w.text.trim() && w.confidence > 30).map(w => {
+    const b = w.bbox, h = (b.y1 - b.y0) / sc;
+    return { s: w.text.trim(), x0: b.x0 / sc, x1: b.x1 / sc, y: (b.y0 + b.y1) / 2 / sc, h };
+  });
+}
+
+/* ---------- Helpers ---------- */
+const DATE = /^\d{1,2}[\/\-. ]\d{1,2}[\/\-. ]\d{2,4}$|^\d{2},\d{2},\d{4}$|^\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}$|^\d{1,2}[ \-.]?[A-Za-z]{3,9}\.?[ \-.,]*\d{2,4}$|^[A-Za-z]{3,9}\.? \d{1,2},? \d{2,4}$/;
+const BF = /^(b\/f|c\/f|b\/d|opening balance|brought forward|balance b\/f)/i;
+const HEADKEY = /^(date|txn|tran|post|value|narration|particulars|description|details|remarks|chq|cheque|ref|reference|withdraw|debit|deposit|credit|balance|closing|available|amount|dr\b|cr\b|s\.?\s?no)/i;
+const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+
+function toNum(t) {
+  const m = String(t).trim().match(/^(\()?\s*([-+])?\s*(?:Rs\.?|INR|[$€£₹¥])?\s*([\d,]*\d(?:\.\d+)?|\.\d+)\s*(\))?\s*(CR|DR)?\s*(-)?$/i);
+  if (!m) return null;
+  const raw = m[3];
+  if (!(raw.includes('.') || raw.includes(',') || m[1] || m[5])) return null;   // ids / cheque numbers stay text
+  if (/^0\d/.test(raw) && !raw.includes('.')) return null;
+  let v = parseFloat(raw.replace(/,/g, '')); if (isNaN(v)) return null;
+  if (m[1] || m[2] === '-' || m[6] || (m[5] && m[5].toUpperCase() === 'DR')) v = -v;
+  return v;
+}
+function toDate(t) {
+  t = String(t).trim(); let m, d, mo, y;
+  if ((m = t.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = t.match(/^(\d{1,2})[\/\-. ](\d{1,2})[\/\-. ](\d{2}|\d{4})$/) || t.match(/^(\d{2}),(\d{2}),(\d{4})$/))) {
+    const a = +m[1], b = +m[2]; y = +m[3];
+    if ((ORDER || $('#dmy').value) !== 'mdy') { d = a; mo = b; } else { d = b; mo = a; }
+  }
+  else if ((m = t.match(/^(\d{1,2})[ \-.]?([A-Za-z]{3})[A-Za-z]*\.?[ \-.,]*(\d{2,4})$/))) { d = +m[1]; mo = MON[m[2].toLowerCase()]; y = +m[3]; }
+  else if ((m = t.match(/^([A-Za-z]{3})[A-Za-z]*\.? (\d{1,2}),? (\d{2,4})$/))) { mo = MON[m[1].toLowerCase()]; d = +m[2]; y = +m[3]; }
+  else return null;
+  if (y < 100) y += 2000;
+  if (!mo || mo > 12 || d < 1 || d > 31) return null;
+  return new Date(Date.UTC(y, mo - 1, d));
+}
+let ORDER = null;
+const isDateTxt = t => DATE.test(t.trim());
+
+function toRows(items, gk) {
+  items.sort((a, b) => a.y - b.y);
+  const groups = [];
+  for (const it of items) {
+    const g = groups[groups.length - 1];
+    if (g && Math.abs(it.y - g.y) < Math.max(2, it.h * 0.5)) g.items.push(it); else groups.push({ y: it.y, h: it.h, items: [it] });
+  }
+  return groups.map(g => {
+    g.items.sort((a, b) => a.x0 - b.x0);
+    const cells = [];
+    for (const it of g.items) {
+      const c = cells[cells.length - 1];
+      if (c && it.x0 - c.x1 < g.h * gk) { c.t += ' ' + it.s; c.x1 = Math.max(c.x1, it.x1); }
+      else cells.push({ x0: it.x0, x1: it.x1, t: it.s });
+    }
+    return { y: g.y, h: g.h, cells, text: cells.map(c => c.t).join(' ') };
+  });
+}
+const splitPipe = t => { t = t.trim().replace(/^\|/, '').replace(/\|$/, ''); return t.split('|').map(s => s.trim()); };
+const pipeCount = t => (t.match(/\|/g) || []).length;
+const isTxCells = a => (a.length >= 3 && (isDateTxt(a[0]) || isDateTxt(a[1] || ''))) || (a.length >= 2 && BF.test(a[0]) && !/:/.test(a[0]) && a.some(x => toNum(x) !== null));
+
+/* ---------- Build table ---------- */
+const EXTRAHEAD = /^(no\.?|dt\.?|amt\.?|\(inr\)|\(rs\.?\))$/i;
+const medianOf = a => { a = a.slice().sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+
+function recon(hdr, rows) {
+  const idx = re => hdr.findIndex(h => re.test(h));
+  const w = idx(/withdraw|debit/i), d = idx(/deposit|credit/i), b = idx(/balance|bal\./i);
+  if (w < 0 || d < 0 || b < 0 || rows.length < 2) return null;
+  const n = v => typeof v === 'number' ? v : (toNum(v) ?? 0);
+  let sw = 0, sd = 0, up = 0, dn = 0;
+  rows.forEach((r, i) => {
+    sw += n(r[w]); sd += n(r[d]);
+    if (i) {
+      const p = rows[i - 1];
+      if (Math.abs(n(p[b]) - n(r[w]) + n(r[d]) - n(r[b])) > 0.01) up++;
+      if (Math.abs(n(r[b]) - n(p[w]) + n(p[d]) - n(p[b])) > 0.01) dn++;
+    }
+  });
+  return { sw, sd, bad: Math.min(up, dn), order: up <= dn ? 'oldest first' : 'newest first' };
+}
+
+// header names: the header-looking row plus neighbouring header lines (e.g. "Transaction" / "Date")
+function headerNames(flat, isTx, cols, colOf) {
+  const nm = cols.map(() => []);
+  const hi = flat.findIndex(r => !isTx(r) && r.cells.filter(c => HEADKEY.test(c.t)).length >= 3);
+  if (hi < 0) return null;
+  const okRow = r => !isTx(r) && r.cells.every(c => HEADKEY.test(c.t) || EXTRAHEAD.test(c.t));
+  let lo = hi, up = hi;
+  while (lo > 0 && okRow(flat[lo - 1]) && Math.abs(flat[lo].y - flat[lo - 1].y) <= flat[lo].h * 1.8) lo--;
+  while (up < flat.length - 1 && okRow(flat[up + 1]) && Math.abs(flat[up + 1].y - flat[up].y) <= flat[up].h * 1.8) up++;
+  const cs = [];
+  for (let i = lo; i <= up; i++) flat[i].cells.forEach(c => cs.push({ c, y: flat[i].y }));
+  cs.sort((p, q) => p.y - q.y || p.c.x0 - q.c.x0).forEach(o => nm[colOf(o.c)].push(o.c.t));
+  return { nm, cells: cs.map(o => o.c) };
+}
+function addHeaderColumns(cols, hdrCells) {   // empty columns (e.g. Cheque No) exist only in the header
+  hdrCells.forEach(c => { if (!cols.some(k => c.x0 < k[1] && c.x1 > k[0])) cols.push([c.x0, c.x1]); });
+  cols.sort((a, b) => a[0] - b[0]);
+}
+function makeCols(cells) {
+  const iv = cells.map(c => [c.x0, c.x1]).sort((a, b) => a[0] - b[0]), cols = [];
+  for (const v of iv) { const l = cols[cols.length - 1]; if (l && v[0] - l[1] < 3) l[1] = Math.max(l[1], v[1]); else cols.push([...v]); }
+  return cols;
+}
+const mkColOf = cols => c => { const mid = (c.x0 + c.x1) / 2; let b = 0, bd = 1e9; cols.forEach((k, i) => { const d = mid < k[0] ? k[0] - mid : mid > k[1] ? mid - k[1] : 0; if (d < bd) { bd = d; b = i; } }); return b; };
+const textLen = (cells, colOf, n) => { const len = Array(n).fill(0); cells.forEach(c => { if (!/^[\d,.\-\sCrDr]+$/.test(c.t) && !isDateTxt(c.t)) len[colOf(c)] += c.t.length; }); return len.indexOf(Math.max(...len)); };
+
+// Mode A: one printed line = one record (+ wrapped narration lines below it)
+function lineMode(pgs, flat, doMerge) {
+  const rows = flat.filter(r => r.cells.length >= 2);
+  let tx = rows.filter(r => isTxCells(r.cells.map(c => c.t)));
+  const strict = tx.length >= 3;
+  if (!strict) tx = rows;
+  if (!tx.length) return null;
+  const isTx = r => strict ? isTxCells(r.cells.map(c => c.t)) : r.cells.length >= 2;
+  const cols = makeCols(tx.flatMap(r => r.cells)), colOf0 = mkColOf(cols);
+  const hn = strict ? headerNames(flat, isTx, cols, colOf0) : null;
+  if (hn) addHeaderColumns(cols, hn.cells);
+  const colOf = mkColOf(cols);
+  const header = cols.map((_, i) => 'Column ' + (i + 1));
+  if (hn) { const names = cols.map(() => []); const h2 = headerNames(flat, isTx, cols, colOf); h2.nm.forEach((n, i) => { if (n.length) header[i] = n.join(' '); }); }
+  const nCol = textLen(tx.flatMap(r => r.cells), colOf, cols.length), recs = [];
+  for (const pg of pgs) {
+    let last = null, lastY = 0;
+    for (const r of pg) {
+      if (isTx(r)) {
+        const v = cols.map(() => ''); r.cells.forEach(c => { const i = colOf(c); v[i] = v[i] ? v[i] + ' ' + c.t : c.t; });
+        recs.push(v); last = v; lastY = r.y;
+      } else if (strict && last && doMerge && r.y - lastY <= r.h * 2.8 && r.cells.every(c => colOf(c) === nCol)) {
+        last[nCol] += ' ' + r.text; lastY = r.y;
+      } else last = null;
+    }
+  }
+  return { recs, header, layout: strict ? 'positional table' : 'positional table (no dates found, raw dump)' };
+}
+
+// Mode B: each date cell anchors a vertical band; every cell inside the band belongs to that record
+function bandMode(pgs, flat) {
+  const dc = {};
+  flat.forEach(r => r.cells.forEach(c => { if (isDateTxt(c.t)) { const k = Math.round(c.x0 / 6); dc[k] = (dc[k] || 0) + 1; } }));
+  const keys = Object.keys(dc); if (!keys.length) return null;
+  const mx = Math.max(...keys.map(k => dc[k]));
+  const dx = Math.min(...keys.filter(k => dc[k] >= mx * 0.8).map(k => k * 6));
+  const isAnchor = c => isDateTxt(c.t) && Math.abs(c.x0 - dx) < 14;
+  const recLines = [], used = new Set();
+  for (const pg of pgs) {
+    const an = []; pg.forEach(r => r.cells.forEach(c => { if (isAnchor(c)) an.push({ y: r.y }); }));
+    if (!an.length) continue;
+    an.sort((a, b) => a.y - b.y);
+    const med = medianOf(an.slice(1).map((a, i) => a.y - an[i].y)) || 30;
+    an.forEach((a, i) => {
+      const lo = i ? (an[i - 1].y + a.y) / 2 : a.y - med * 0.5, hi = i < an.length - 1 ? (a.y + an[i + 1].y) / 2 : a.y + med * 0.6;
+      const lines = pg.filter(r => r.y >= lo && r.y < hi); lines.forEach(r => used.add(r));
+      recLines.push(lines);
+    });
+  }
+  if (recLines.length < 2) return null;
+  const allCells = recLines.flat().flatMap(r => r.cells);
+  const cols = makeCols(allCells);
+  const rest = flat.filter(r => !used.has(r)), noTx = () => false;
+  let colOf = mkColOf(cols);
+  const hn = headerNames(rest, noTx, cols, colOf);
+  if (hn) addHeaderColumns(cols, hn.cells);
+  colOf = mkColOf(cols);
+  const header = cols.map((_, i) => 'Column ' + (i + 1));
+  const h2 = headerNames(rest, noTx, cols, colOf);
+  if (h2) h2.nm.forEach((n, i) => { if (n.length) header[i] = n.join(' '); });
+  const nCol = textLen(allCells, colOf, cols.length);
+  const nMax = Math.max(...allCells.filter(c => colOf(c) === nCol).map(c => c.x1));
+  const recs = recLines.map(lines => {
+    const pieces = cols.map(() => []);
+    lines.forEach(r => r.cells.forEach(c => pieces[colOf(c)].push(c)));
+    return pieces.map((ps, i) => {
+      if (i !== nCol) return ps.map(c => c.t).join(' ');
+      let acc = '';
+      ps.forEach((c, k) => {
+        const prev = ps[k - 1];
+        const direct = prev && prev.x1 >= nMax - 6 && /[A-Za-z0-9\/\-]$/.test(prev.t) && /^[A-Za-z0-9]/.test(c.t);
+        acc += (k ? (direct ? '' : ' ') : '') + c.t;
+      });
+      return acc;
+    });
+  });
+  return { recs, header, layout: 'multi-line row table' };
+}
+
+function detectOrder(recs) {
+  let dmy = false, mdy = false;
+  recs.forEach(r => r.forEach(c => { const m = String(c).trim().match(/^(\d{1,2})[\/\-. ,](\d{1,2})[\/\-. ,](\d{2,4})$/); if (m) { if (+m[1] > 12) dmy = true; if (+m[2] > 12) mdy = true; } }));
+  return dmy && !mdy ? 'dmy' : mdy && !dmy ? 'mdy' : null;
+}
+
+function build() {
+  const gk = +$('#gap').value, doMerge = $('#merge').checked;
+  const pgs = raw.map(p => toRows(p.items.slice(), gk));
+  const flat = pgs.flat();
+  const pipeLines = flat.filter(r => pipeCount(r.text) >= 4).length;
+  const pipeMode = pipeLines >= 5 && pipeLines >= flat.length * 0.2;
+  let res = null;
+
+  if (pipeMode) {
+    const cnt = {};
+    flat.forEach(r => { if (pipeCount(r.text) >= 4) { const a = splitPipe(r.text); if (isTxCells(a)) cnt[a.length] = (cnt[a.length] || 0) + 1; } });
+    const modal = +Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+    if (!modal) { status('No transaction rows found.', 0); return; }
+    let header = null;
+    for (const r of flat) if (pipeCount(r.text) >= 4) { const a = splitPipe(r.text); if (a.length === modal && !isTxCells(a) && a.filter(x => HEADKEY.test(x)).length >= 3) { header = a; break; } }
+    header = header || Array.from({ length: modal }, (_, i) => 'Column ' + (i + 1));
+    const nl = Array(modal).fill(0), recs = [];
+    for (const pg of pgs) {
+      let last = null, lastY = 0;
+      for (const r of pg) {
+        if (pipeCount(r.text) >= 4) {
+          const a = splitPipe(r.text);
+          if (a.length === modal && isTxCells(a)) { recs.push(a); a.forEach((c, i) => { if (!/^[\d,.\-\sCrDr]*$/.test(c) && !isDateTxt(c)) nl[i] += c.length; }); last = a; lastY = r.y; } else last = null;
+        } else if (last && doMerge && /[A-Za-z0-9]/.test(r.text) && !/^[-=_\s|]+$/.test(r.text) && r.y - lastY <= r.h * 2.8) {
+          (last.__add = last.__add || []).push(r.text.trim()); lastY = r.y;
+        } else last = null;
+      }
+    }
+    const nCol = nl.indexOf(Math.max(...nl)), maxLen = Math.max(...recs.map(r => r[nCol].length));
+    recs.forEach(r => { if (r.__add) r.__add.forEach(t => { r[nCol] = (r[nCol].length >= maxLen - 1) ? r[nCol] + t : (r[nCol] ? r[nCol] + ' ' : '') + t; }); });
+    res = { recs, header, layout: 'pipe-delimited table' };
+  } else {
+    const rate = c => { if (!c || c.recs.length < 3) return 9; const r = recon(c.header, c.recs); return r ? r.bad / c.recs.length : 0.3; };
+    const A = lineMode(pgs, flat, doMerge);
+    let best = A;
+    if (!A || rate(A) > 0.02) {
+      const B = bandMode(pgs, flat);
+      if (B && (!A || rate(B) < rate(A) || (rate(B) === rate(A) && B.recs.length > A.recs.length))) best = B;
+    }
+    res = best;
+  }
+  if (!res || !res.recs.length) { status('No transactions found. For a scanned PDF choose "Force OCR".', 0); return; }
+  header = res.header;
+  ORDER = detectOrder(res.recs);
+  const wantNum = $('#nums').checked, wantDate = $('#dates').checked, nc = header.length;
+  const dateCol = Array.from({ length: nc }, (_, i) => { const v = res.recs.map(r => r[i]).filter(Boolean); return v.length > 0 && v.filter(x => toDate(x)).length >= v.length * 0.9; });
+  table = res.recs.map(r => r.slice(0, nc).map((c, i) => {
+    if (wantDate && dateCol[i] && toDate(c)) return toDate(c);
+    if (wantNum && toNum(c) !== null) return toNum(c);
+    return c;
+  }));
+  $('#info').textContent = `Layout detected: ${res.layout}. `;
+  render(); check();
+}
+
+function fmt(c) { return c instanceof Date ? c.toISOString().slice(0, 10).split('-').reverse().join('/') : c; }
+const f2 = x => x.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function render() {
+  const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  let h = '<tr>' + header.map((x, i) => `<th><span contenteditable data-i="${i}">${esc(x)}</span><button title="Delete column" data-d="${i}">✕</button></th>`).join('') + '</tr>';
+  table.slice(0, 300).forEach(r => {
+    h += '<tr>' + r.map(c => typeof c === 'number' ? `<td class="n">${f2(c)}</td>` : c instanceof Date ? `<td class="d">${fmt(c)}</td>` : `<td>${esc(c)}</td>`).join('') + '</tr>';
+  });
+  const t = $('#tbl'); t.innerHTML = h;
+  t.querySelectorAll('[contenteditable]').forEach(s => s.oninput = () => header[+s.dataset.i] = s.textContent);
+  t.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { const i = +b.dataset.d; header.splice(i, 1); table.forEach(r => r.splice(i, 1)); render(); check(); });
+  $('#out').hidden = false;
+  $('#info').textContent = $('#info').textContent.split('. ')[0] + `. ${table.length} rows × ${header.length} columns` + (table.length > 300 ? ' (preview shows first 300; export has all)' : '');
+}
+
+// reconcile the running balance (works for oldest-first and newest-first statements)
+function check() {
+  const r = recon(header, table), el = $('#chk'); el.innerHTML = '';
+  if (!r) return;
+  el.innerHTML = `Totals: withdrawals ${f2(r.sw)}, deposits ${f2(r.sd)}. Balance check (${r.order}): ` +
+    (r.bad ? `<span class="bad">${r.bad} rows don't reconcile, review against the PDF</span>` : '<span class="ok">every row reconciles with the running balance ✓</span>');
+}
+
+/* ---------- Export ---------- */
+function exportXlsx() {
+  const ws = XLSX.utils.aoa_to_sheet([header, ...table], { cellDates: true });
+  const rng = XLSX.utils.decode_range(ws['!ref']), widths = [];
+  for (let c = rng.s.c; c <= rng.e.c; c++) {
+    let w = 10;
+    for (let r = rng.s.r; r <= rng.e.r; r++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (!cell) continue;
+      if (cell.t === 'n') cell.z = '#,##0.00';
+      if (cell.t === 'd') cell.z = 'dd/mm/yyyy';
+      w = Math.max(w, Math.min(70, String(cell.v instanceof Date ? 'dd/mm/yyyy' : cell.v).length + 2));
+    }
+    widths.push({ wch: w });
+  }
+  ws['!cols'] = widths; ws['!autofilter'] = { ref: ws['!ref'] };
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Statement');
+  XLSX.writeFile(wb, 'bank-statement.xlsx', { cellDates: true });
+}
+function exportCsv() {
+  const q = c => '"' + String(fmt(c)).replace(/"/g, '""') + '"';
+  const blob = new Blob(['\ufeff' + [header, ...table].map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'bank-statement.csv'; a.click();
+}
+</script>
+</body>
+</html>
